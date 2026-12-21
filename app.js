@@ -379,16 +379,200 @@
    * 4. WEBGL PROCESSOR (WebGL 1 2D strip atlas + tweaks shader)
    *    Works on old Android/iOS GPUs that lack WebGL 2 TEXTURE_3D.
    * ======================================================================== */
-  function createWebGLProcessor() {
+  var lastWebGLError = '';
+
+  function createWebGL2Processor() {
     var glCanvas = document.createElement('canvas');
     var gl = null;
     try {
-      gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false }) ||
-           glCanvas.getContext('experimental-webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false });
+      gl = glCanvas.getContext('webgl2', { preserveDrawingBuffer: true, premultipliedAlpha: false }) ||
+           glCanvas.getContext('webgl2');
     } catch (e) {
       return null;
     }
     if (!gl) { return null; }
+
+    var vertSrc = [
+      '#version 300 es',
+      'in vec2 a_pos;',
+      'out vec2 v_uv;',
+      'void main() {',
+      '  v_uv = a_pos * 0.5 + 0.5;',
+      '  v_uv.y = 1.0 - v_uv.y;',
+      '  gl_Position = vec4(a_pos, 0.0, 1.0);',
+      '}'
+    ].join('\n');
+
+    var fragSrc = [
+      '#version 300 es',
+      'precision highp float;',
+      'precision highp sampler3D;',
+      'in vec2 v_uv;',
+      'out vec4 fragColor;',
+      'uniform sampler2D u_img;',
+      'uniform sampler3D u_lut3d;',
+      'uniform float u_lutSize;',
+      'uniform float u_warmth;',
+      'uniform float u_contrast;',
+      'uniform float u_matte;',
+      'uniform float u_sat;',
+      'uniform float u_useLut;',
+      'vec3 evalParam(vec3 c) {',
+      '  vec3 p = c;',
+      '  p.r = clamp(0.059 + 0.862 * p.r + 0.06 * sin((p.r - 0.55) * 3.14159) * -0.4, 0.0, 1.0);',
+      '  p.g = clamp(0.047 + 0.776 * p.g - 0.04 * (c.r - 0.5), 0.0, 1.0);',
+      '  p.b = clamp(0.130 + 0.638 * pow(max(p.b, 0.0001), 1.55) + 0.03 * (c.r - 0.5), 0.118, 0.784);',
+      '  return p;',
+      '}',
+      'void main() {',
+      '  vec3 c = texture(u_img, v_uv).rgb;',
+      '  c.r = clamp(c.r + u_warmth, 0.0, 1.0);',
+      '  c.b = clamp(c.b - u_warmth, 0.0, 1.0);',
+      '  vec3 outC;',
+      '  if (u_useLut > 0.5) {',
+      '    vec3 idx = c * (u_lutSize - 1.0) / u_lutSize + 0.5 / u_lutSize;',
+      '    outC = texture(u_lut3d, idx).rgb;',
+      '  } else {',
+      '    outC = evalParam(c);',
+      '  }',
+      '  outC = (outC - 0.5) * u_contrast + 0.5;',
+      '  float mScale = 1.0 - (u_matte * 255.0 / 120.0);',
+      '  outC = outC * mScale + u_matte;',
+      '  float luma = dot(outC, vec3(0.299, 0.587, 0.114));',
+      '  outC = mix(vec3(luma), outC, u_sat);',
+      '  fragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);',
+      '}'
+    ].join('\n');
+
+    function compile(type, s) {
+      var sh = gl.createShader(type);
+      gl.shaderSource(sh, s);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        lastWebGLError = 'GL2 compile: ' + (gl.getShaderInfoLog(sh) || 'unknown');
+        return null;
+      }
+      return sh;
+    }
+
+    var vs = compile(gl.VERTEX_SHADER, vertSrc);
+    var fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) { return null; }
+
+    var prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      lastWebGLError = 'GL2 link: ' + (gl.getProgramInfoLog(prog) || 'unknown');
+      return null;
+    }
+
+    gl.useProgram(prog);
+
+    var buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    var aPos = gl.getAttribLocation(prog, 'a_pos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    var imgTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, imgTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    var lutTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, lutTex);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    var locs = {
+      img: gl.getUniformLocation(prog, 'u_img'),
+      lut: gl.getUniformLocation(prog, 'u_lut3d'),
+      lutSize: gl.getUniformLocation(prog, 'u_lutSize'),
+      warmth: gl.getUniformLocation(prog, 'u_warmth'),
+      contrast: gl.getUniformLocation(prog, 'u_contrast'),
+      matte: gl.getUniformLocation(prog, 'u_matte'),
+      sat: gl.getUniformLocation(prog, 'u_sat'),
+      useLut: gl.getUniformLocation(prog, 'u_useLut')
+    };
+
+    gl.uniform1i(locs.img, 0);
+    gl.uniform1i(locs.lut, 1);
+
+    function uploadLUT(lut) {
+      var N = lut.size;
+      var rgba = new Uint8Array(N * N * N * 4);
+      var i, j = 0;
+      for (i = 0; i < lut.data.length; i += 3) {
+        rgba[j++] = lut.data[i];
+        rgba[j++] = lut.data[i + 1];
+        rgba[j++] = lut.data[i + 2];
+        rgba[j++] = 255;
+      }
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, lutTex);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, N, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      gl.uniform1f(locs.lutSize, N);
+    }
+
+    function render(source, width, height, mode, tweaks, targetCanvas) {
+      if (glCanvas.width !== width || glCanvas.height !== height) {
+        glCanvas.width = width;
+        glCanvas.height = height;
+      }
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, imgTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.uniform1f(locs.useLut, (mode === 'lut') ? 1.0 : 0.0);
+      gl.uniform1f(locs.warmth, tweaks.warmth / 255);
+      gl.uniform1f(locs.contrast, tweaks.contrast);
+      gl.uniform1f(locs.matte, tweaks.matte / 255);
+      gl.uniform1f(locs.sat, tweaks.saturation);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      if (targetCanvas) {
+        targetCanvas.width = width;
+        targetCanvas.height = height;
+        targetCanvas.getContext('2d').drawImage(glCanvas, 0, 0);
+      }
+      return glCanvas;
+    }
+
+    return {
+      isWebGL2: true,
+      uploadLUT: uploadLUT,
+      render: render,
+      canvas: glCanvas
+    };
+  }
+
+  function createWebGLProcessor() {
+    lastWebGLError = '';
+    var glCanvas = document.createElement('canvas');
+    var gl = null;
+    try {
+      gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false }) ||
+           glCanvas.getContext('experimental-webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false }) ||
+           glCanvas.getContext('webgl');
+    } catch (e) {
+      lastWebGLError = 'context threw: ' + (e && e.message ? e.message : 'unknown');
+      return null;
+    }
+    if (!gl) {
+      lastWebGLError = 'getContext("webgl") returned null';
+      return null;
+    }
 
     var vertSrc = [
       'attribute vec2 a_pos;',
@@ -411,7 +595,7 @@
       'uniform float u_contrast;',
       'uniform float u_matte;',
       'uniform float u_sat;',
-      'uniform int u_useLut;',
+      'uniform float u_useLut;',
       'vec3 sampleStrip(vec3 c) {',
       '  float N = u_lutSize;',
       '  float slice = c.b * (N - 1.0);',
@@ -429,7 +613,7 @@
       '  vec3 p = c;',
       '  p.r = clamp(0.059 + 0.862 * p.r + 0.06 * sin((p.r - 0.55) * 3.14159) * -0.4, 0.0, 1.0);',
       '  p.g = clamp(0.047 + 0.776 * p.g - 0.04 * (c.r - 0.5), 0.0, 1.0);',
-      '  p.b = clamp(0.130 + 0.638 * pow(p.b, 1.55) + 0.03 * (c.r - 0.5), 0.118, 0.784);',
+      '  p.b = clamp(0.130 + 0.638 * pow(max(p.b, 0.0001), 1.55) + 0.03 * (c.r - 0.5), 0.118, 0.784);',
       '  return p;',
       '}',
       'void main() {',
@@ -437,7 +621,8 @@
       '  vec3 c = src.rgb;',
       '  c.r = clamp(c.r + u_warmth, 0.0, 1.0);',
       '  c.b = clamp(c.b - u_warmth, 0.0, 1.0);',
-      '  vec3 outC = (u_useLut == 1) ? sampleStrip(c) : evalParam(c);',
+      '  vec3 outC;',
+      '  if (u_useLut > 0.5) { outC = sampleStrip(c); } else { outC = evalParam(c); }',
       '  outC = (outC - 0.5) * u_contrast + 0.5;',
       '  float mScale = 1.0 - (u_matte * 255.0 / 120.0);',
       '  outC = outC * mScale + u_matte;',
@@ -447,25 +632,29 @@
       '}'
     ].join('\n');
 
-    function compile(type, src) {
+    function compile(type, src, label) {
       var sh = gl.createShader(type);
       gl.shaderSource(sh, src);
       gl.compileShader(sh);
       if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        lastWebGLError = label + ' compile failed: ' + (gl.getShaderInfoLog(sh) || 'unknown');
         return null;
       }
       return sh;
     }
 
-    var vs = compile(gl.VERTEX_SHADER, vertSrc);
-    var fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+    var vs = compile(gl.VERTEX_SHADER, vertSrc, 'VS');
+    var fs = compile(gl.FRAGMENT_SHADER, fragSrc, 'FS');
     if (!vs || !fs) { return null; }
 
     var prog = gl.createProgram();
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { return null; }
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      lastWebGLError = 'link failed: ' + (gl.getProgramInfoLog(prog) || 'unknown');
+      return null;
+    }
 
     gl.useProgram(prog);
 
@@ -512,6 +701,7 @@
 
     function uploadLUT(lut) {
       var strip = buildLUTStripRGBA(lut);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, lutTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, strip.width, strip.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, strip.data);
@@ -530,7 +720,7 @@
       gl.bindTexture(gl.TEXTURE_2D, imgTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
-      gl.uniform1i(locs.useLut, (mode === 'lut') ? 1 : 0);
+      gl.uniform1f(locs.useLut, (mode === 'lut') ? 1.0 : 0.0);
       gl.uniform1f(locs.warmth, tweaks.warmth / 255);
       gl.uniform1f(locs.contrast, tweaks.contrast);
       gl.uniform1f(locs.matte, tweaks.matte / 255);
@@ -677,16 +867,19 @@
    * 6. INIT BACKEND
    * ======================================================================== */
   function initBackends() {
-    if (CAPS.webgl) {
+    if (CAPS.webgl2 && CAPS.typedArray) {
+      state.webgl = createWebGL2Processor();
+    }
+    if (!state.webgl && CAPS.webgl) {
       state.webgl = createWebGLProcessor();
-      if (state.webgl) {
-        state.webgl.uploadLUT(state.lut);
-      }
+    }
+    if (state.webgl) {
+      state.webgl.uploadLUT(state.lut);
     }
 
     if (state.webgl) {
       state.activeBackend = 'webgl';
-      el.badge.textContent = CAPS.webgl2 ? 'Ready: WebGL GPU (WebGL2 device)' : 'Ready: WebGL GPU';
+      el.badge.textContent = state.webgl.isWebGL2 ? 'Ready: WebGL 2 (TEXTURE_3D GPU)' : 'Ready: WebGL 1 (GPU)';
     } else if (CAPS.canvas2d && CAPS.imageData) {
       state.activeBackend = 'canvas2d';
       el.badge.textContent = 'Ready: Canvas 2D (CPU)';
@@ -697,9 +890,10 @@
     }
 
     var capsList = [];
-    capsList.push('WebGL: ' + (state.webgl ? 'Yes' : 'No'));
+    capsList.push('WebGL: ' + (state.webgl ? 'Yes (no WebGPU needed)' : ('No' + (lastWebGLError ? ' [' + lastWebGLError + ']' : ''))));
     capsList.push('Canvas 2D: ' + (CAPS.canvas2d ? 'Yes' : 'No'));
     capsList.push('Camera API: ' + (CAPS.mediaDevices ? 'Modern' : (CAPS.legacyGUM ? 'Legacy' : 'File fallback')));
+    capsList.push('ImageCapture: ' + (typeof window.ImageCapture === 'function' ? 'Yes' : 'No'));
     capsList.push('Blob/Download: ' + (CAPS.blob && CAPS.downloadAttr ? 'Native' : 'DataURL/Manual'));
     el.diagCaps.textContent = capsList.join(' | ');
   }
@@ -1065,7 +1259,7 @@
       if (vw > 0 && vh > 0) {
         var useFilter = el.chkLiveFilter.checked && state.activeBackend !== 'none';
         if (useFilter && state.webgl) {
-          var scaled = computeScaledDims(vw, vh, 640);
+          var scaled = computeScaledDims(vw, vh, 960);
           el.video.style.display = 'none';
           el.camCanvas.style.display = 'block';
           state.webgl.render(el.video, scaled.w, scaled.h, el.selectMode.value, getTweaks(), el.camCanvas);
@@ -1114,6 +1308,14 @@
     el.btnStopCam.disabled = false;
     el.btnCaptureCam.disabled = false;
     el.btnSwitchCam.hidden = false;
+    el.video.onloadedmetadata = function () {
+      if (el.video.videoWidth && el.video.videoHeight) {
+        var extra = (typeof window.ImageCapture === 'function') ?
+          ' | Capture Frame uses full sensor photo via ImageCapture.' :
+          ' | For full 12MP–50MP sensor resolution, use "Take Photo" under Upload Photo.';
+        showNotice('Live stream: ' + el.video.videoWidth + '×' + el.video.videoHeight + extra, 'info');
+      }
+    };
     clearNotice();
     startLiveLoop();
   }
@@ -1130,14 +1332,30 @@
 
   function startCamera() {
     stopCamera();
-    var constraints = {
-      video: { facingMode: state.facingMode },
-      audio: false
-    };
+    var constraintAttempts = [
+      { video: { facingMode: state.facingMode, width: { ideal: 4080 }, height: { ideal: 3060 } }, audio: false },
+      { video: { facingMode: state.facingMode, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false },
+      { video: { facingMode: state.facingMode, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+      { video: { facingMode: state.facingMode }, audio: false }
+    ];
+
+    function tryNext(idx) {
+      if (idx >= constraintAttempts.length) {
+        onCameraError(null);
+        return;
+      }
+      navigator.mediaDevices.getUserMedia(constraintAttempts[idx])
+        .then(onCameraSuccess, function (err) {
+          if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'NotFoundError')) {
+            onCameraError(err);
+            return;
+          }
+          tryNext(idx + 1);
+        });
+    }
 
     if (CAPS.mediaDevices) {
-      navigator.mediaDevices.getUserMedia(constraints)
-        .then(onCameraSuccess, onCameraError);
+      tryNext(0);
     } else if (CAPS.legacyGUM && CAPS.legacyGUMFn) {
       try {
         CAPS.legacyGUMFn.call(navigator, { video: true, audio: false }, onCameraSuccess, onCameraError);
@@ -1149,7 +1367,7 @@
     }
   }
 
-  function captureCameraFrame() {
+  function captureVideoFallback() {
     if (!state.stream || !el.video.videoWidth) { return; }
     var vw = el.video.videoWidth;
     var vh = el.video.videoHeight;
@@ -1162,9 +1380,30 @@
     img.onload = function () {
       releaseCanvas(snap);
       setLoadedSource(img, vw, vh);
-      showNotice('Frame captured! Compare before/after below or download.', 'info');
+      showNotice('Frame captured at stream resolution (' + vw + '×' + vh + '). For full sensor resolution, use "Take Photo".', 'info');
     };
     img.src = snap.toDataURL('image/png');
+  }
+
+  function captureCameraFrame() {
+    if (!state.stream) { return; }
+    var tracks = state.stream.getVideoTracks ? state.stream.getVideoTracks() : [];
+    if (tracks.length > 0 && typeof window.ImageCapture === 'function') {
+      try {
+        var ic = new window.ImageCapture(tracks[0]);
+        if (typeof ic.takePhoto === 'function') {
+          ic.takePhoto().then(function (blob) {
+            handleFileSelected(blob);
+          }, function () {
+            captureVideoFallback();
+          });
+          return;
+        }
+      } catch (e) {
+        /* Fall back to video frame capture */
+      }
+    }
+    captureVideoFallback();
   }
 
   /* ========================================================================
