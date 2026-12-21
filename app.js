@@ -1,6 +1,9 @@
-/* Warm Matte Film — Low-RAM Optimized ES5 App
- * Manual camera start, custom resolution, zero-copy WebGL live preview,
- * WebGL 2 TEXTURE_3D -> WebGL 1 strip atlas -> Canvas 2D chunked fallback.
+/* Warm Matte Film — vivo T3x (V2338) & Low-RAM Optimized ES5 App
+ * - Dynamic Rear/Front resolution presets matched to Camera2 capabilities
+ * - Front camera horizontal mirroring (preview + capture, just like native camera apps)
+ * - Rotation handling (Auto + 0/90/180/270 override) so rotated devices never flip upside down
+ * - Manual camera start only; zero-copy WebGL preview; WebGL 2 TEXTURE_3D -> GL1 -> 2D fallback
+ * - Single probe-free WebGL init (never wastes a context slot on 4GB RAM Android WebViews)
  */
 (function (window, document) {
   'use strict';
@@ -25,15 +28,30 @@
   var R_AVG = [15.0, 42.0, 78.0, 155.0, 235.0];
   var G_AVG = [12.0, 39.0, 74.0, 137.0, 210.0];
 
-  /* 2. FEATURE DETECTION */
+  /* Sensor presets matched to vivo T3x Camera2 modes (also safe on other phones) */
+  var PRESETS_REAR = [
+    { v: '640x480', t: '640 \u00d7 480 (Fastest / Low RAM)' },
+    { v: '1280x720', t: '1280 \u00d7 720 (720p \u2014 Recommended)', d: true },
+    { v: '1920x1080', t: '1920 \u00d7 1080 (1080p)' },
+    { v: '3840x2160', t: '3840 \u00d7 2160 (4K UHD \u2014 Rear Max Video)' },
+    { v: '4080x3060', t: '4080 \u00d7 3060 (12.5 MP \u2014 Rear Max Still)' },
+    { v: 'custom', t: 'Custom W \u00d7 H...' }
+  ];
+  var PRESETS_FRONT = [
+    { v: '640x480', t: '640 \u00d7 480 (Fastest / Low RAM)' },
+    { v: '1280x720', t: '1280 \u00d7 720 (720p \u2014 Recommended)', d: true },
+    { v: '1920x1080', t: '1920 \u00d7 1080 (1080p \u2014 Front Max Video)' },
+    { v: '3264x2448', t: '3264 \u00d7 2448 (8 MP \u2014 Front Max Still)' },
+    { v: 'custom', t: 'Custom W \u00d7 H...' }
+  ];
+
+  /* 2. FEATURE DETECTION (without wasting extra WebGL context slots!) */
   var nav = window.navigator || {};
   var urlObj = window.URL || window.webkitURL;
   var legacyGUM = nav.getUserMedia || nav.webkitGetUserMedia || nav.mozGetUserMedia || nav.msGetUserMedia;
   var CAPS = {
     canvas2d: false,
     imageData: false,
-    webgl: false,
-    webgl2: false,
     mediaDevices: !!(nav.mediaDevices && typeof nav.mediaDevices.getUserMedia === 'function'),
     legacyGUM: typeof legacyGUM === 'function',
     imageCapture: typeof window.ImageCapture === 'function',
@@ -44,7 +62,7 @@
     downloadAttr: ('download' in document.createElement('a'))
   };
 
-  (function probeCanvas() {
+  (function probe2D() {
     try {
       var c = document.createElement('canvas');
       if (c && c.getContext) {
@@ -52,12 +70,6 @@
         if (ctx) {
           CAPS.canvas2d = true;
           CAPS.imageData = (typeof ctx.getImageData === 'function');
-        }
-        if (c.getContext('webgl2')) {
-          CAPS.webgl2 = true;
-          CAPS.webgl = true;
-        } else if (c.getContext('webgl') || c.getContext('experimental-webgl')) {
-          CAPS.webgl = true;
         }
       }
     } catch (e) {}
@@ -89,8 +101,7 @@
     var scale = 255 / (N - 1);
     var idx = 0, bi, gi, ri, i, lo, hi, tb, r, g, b, ro, go, bo;
     for (bi = 0; bi < N; bi++) {
-      b = bi * scale;
-      lo = 0; hi = 0;
+      b = bi * scale; lo = 0; hi = 0;
       for (i = 0; i < B_ANCHORS.length - 1; i++) {
         if (b >= B_ANCHORS[i]) { lo = i; hi = i + 1; }
       }
@@ -141,9 +152,7 @@
         }
       }
     }
-    if (size < 2 || vals.length !== size * size * size * 3) {
-      return { error: 'Invalid .cube file.' };
-    }
+    if (size < 2 || vals.length !== size * size * size * 3) { return { error: 'Invalid .cube file.' }; }
     var data = makeBytes(vals.length);
     for (i = 0; i < vals.length; i++) { data[i] = vals[i]; }
     return { size: size, data: data, label: (name || 'Custom') + ' (' + size + '\u00b3)' };
@@ -181,14 +190,14 @@
     return { w: w, h: N, data: out };
   }
 
-  /* 4. WEBGL RENDERER (attached directly to any target canvas for zero-copy preview) */
+  /* 4. WEBGL RENDERER (direct context creation, mirror uniform for front camera) */
   var lastGLErr = '';
 
-  function createGLRenderer(canvas, preferGL2) {
+  function createGLRenderer(canvas) {
     lastGLErr = '';
     var gl = null, isGL2 = false;
     try {
-      if (preferGL2) {
+      if (CAPS.typedArray) {
         gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, alpha: false });
         if (gl) { isGL2 = true; }
       }
@@ -200,15 +209,15 @@
       lastGLErr = e && e.message ? e.message : 'context error';
       return null;
     }
-    if (!gl) { lastGLErr = 'no webgl context'; return null; }
+    if (!gl) { lastGLErr = 'getContext returned null'; return null; }
 
     var vSrc = isGL2 ? [
       '#version 300 es',
-      'in vec2 a_pos; out vec2 v_uv;',
-      'void main(){ v_uv = a_pos*0.5+0.5; v_uv.y = 1.0-v_uv.y; gl_Position = vec4(a_pos,0.0,1.0); }'
+      'in vec2 a_pos; out vec2 v_uv; uniform float u_mirror;',
+      'void main(){ v_uv = a_pos*0.5+0.5; v_uv.y = 1.0-v_uv.y; if(u_mirror>0.5){ v_uv.x = 1.0-v_uv.x; } gl_Position = vec4(a_pos,0.0,1.0); }'
     ].join('\n') : [
-      'attribute vec2 a_pos; varying vec2 v_uv;',
-      'void main(){ v_uv = a_pos*0.5+0.5; v_uv.y = 1.0-v_uv.y; gl_Position = vec4(a_pos,0.0,1.0); }'
+      'attribute vec2 a_pos; varying vec2 v_uv; uniform float u_mirror;',
+      'void main(){ v_uv = a_pos*0.5+0.5; v_uv.y = 1.0-v_uv.y; if(u_mirror>0.5){ v_uv.x = 1.0-v_uv.x; } gl_Position = vec4(a_pos,0.0,1.0); }'
     ].join('\n');
 
     var fSrc = isGL2 ? [
@@ -281,7 +290,8 @@
       con: gl.getUniformLocation(prog, 'u_contrast'),
       mat: gl.getUniformLocation(prog, 'u_matte'),
       sat: gl.getUniformLocation(prog, 'u_sat'),
-      useLut: gl.getUniformLocation(prog, 'u_useLut')
+      useLut: gl.getUniformLocation(prog, 'u_useLut'),
+      mirror: gl.getUniformLocation(prog, 'u_mirror')
     };
     gl.uniform1i(locs.img, 0);
     gl.uniform1i(locs.lut, 1);
@@ -303,7 +313,7 @@
       gl.uniform1f(locs.size, lut.size);
     }
 
-    function draw(src, w, h, mode, tw) {
+    function draw(src, w, h, mode, tw, mirror) {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w; canvas.height = h;
       }
@@ -313,6 +323,7 @@
       gl.bindTexture(gl.TEXTURE_2D, imgTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
       gl.uniform1f(locs.useLut, mode === 'lut' ? 1.0 : 0.0);
+      gl.uniform1f(locs.mirror, mirror ? 1.0 : 0.0);
       gl.uniform1f(locs.warm, tw.warmth / 255);
       gl.uniform1f(locs.con, tw.contrast);
       gl.uniform1f(locs.mat, tw.matte / 255);
@@ -332,7 +343,8 @@
     tabPhoto: $('tab-photo'), tabCam: $('tab-camera'), panePhoto: $('pane-photo'), paneCam: $('pane-camera'),
     fileIn: $('file-input'), capIn: $('capture-input'), btnSample: $('btn-sample'),
     camPreset: $('cam-preset'), camFacing: $('cam-facing'), customRow: $('custom-res-row'),
-    camW: $('cam-w'), camH: $('cam-h'), camPreviewMode: $('cam-preview-mode'), chkIC: $('chk-imagecapture'),
+    camW: $('cam-w'), camH: $('cam-h'), camPreviewMode: $('cam-preview-mode'),
+    camRotate: $('cam-rotate'), chkMirror: $('chk-mirror'), chkIC: $('chk-imagecapture'),
     btnStartCam: $('btn-start-cam'), btnStopCam: $('btn-stop-cam'), btnCapCam: $('btn-capture-cam'),
     video: $('camera-video'), camGLCanvas: $('camera-gl-canvas'), camIdle: $('camera-idle'), camMeta: $('cam-meta'),
     viewSplit: $('view-split'), viewSide: $('view-side'), viewAfter: $('view-after'),
@@ -372,6 +384,48 @@
     el.status.hidden = !txt;
   }
 
+  function isFrontCam() { return el.camFacing.value === 'user'; }
+  function shouldMirror() { return isFrontCam() && el.chkMirror && el.chkMirror.checked; }
+
+  function populatePresets() {
+    var list = isFrontCam() ? PRESETS_FRONT : PRESETS_REAR;
+    var i, opt;
+    el.camPreset.innerHTML = '';
+    for (i = 0; i < list.length; i++) {
+      opt = document.createElement('option');
+      opt.value = list[i].v;
+      opt.textContent = list[i].t;
+      if (list[i].d) { opt.selected = true; }
+      el.camPreset.appendChild(opt);
+    }
+    el.customRow.hidden = (el.camPreset.value !== 'custom');
+    if (el.chkMirror) {
+      el.chkMirror.disabled = !isFrontCam();
+    }
+  }
+
+  function getRotationDeg() {
+    if (!el.camRotate) { return 0; }
+    var val = el.camRotate.value;
+    if (val === 'auto') { return 0; }
+    return parseInt(val, 10) || 0;
+  }
+
+  function applyPreviewTransforms() {
+    var deg = getRotationDeg();
+    var mir = shouldMirror();
+    var parts = [];
+    if (deg !== 0) { parts.push('rotate(' + deg + 'deg)'); }
+    if (mir) { parts.push('scaleX(-1)'); }
+    var t = parts.length ? parts.join(' ') : 'none';
+    el.video.style.transform = t;
+    el.video.style.webkitTransform = t;
+    /* WebGL canvas mirrors via u_mirror uniform, rotates via CSS */
+    var glT = deg !== 0 ? ('rotate(' + deg + 'deg)') : 'none';
+    el.camGLCanvas.style.transform = glT;
+    el.camGLCanvas.style.webkitTransform = glT;
+  }
+
   function getTweaks() {
     return {
       warmth: parseFloat(el.twW.value) || 0,
@@ -390,10 +444,9 @@
 
   function initBackends() {
     var off = document.createElement('canvas');
-    if (CAPS.webgl) {
-      state.glMain = createGLRenderer(off, CAPS.webgl2 && CAPS.typedArray);
-      if (state.glMain) { state.glMain.uploadLUT(state.lut); }
-    }
+    state.glMain = createGLRenderer(off);
+    if (state.glMain) { state.glMain.uploadLUT(state.lut); }
+
     if (state.glMain) {
       el.badge.textContent = state.glMain.isGL2 ? 'WebGL 2' : 'WebGL 1';
     } else if (CAPS.canvas2d && CAPS.imageData) {
@@ -406,7 +459,8 @@
       ' | Canvas 2D: ' + (CAPS.canvas2d ? 'Yes' : 'No') +
       ' | Camera: ' + (CAPS.mediaDevices ? 'Modern' : (CAPS.legacyGUM ? 'Legacy' : 'File only')) +
       ' | ImageCapture: ' + (CAPS.imageCapture ? 'Yes' : 'No') +
-      ' | Download: ' + (CAPS.blob && CAPS.downloadAttr ? 'Native' : 'Manual');
+      ' | Download: ' + (CAPS.blob && CAPS.downloadAttr ? 'Native' : 'Manual') +
+      ' | Screen: ' + window.innerWidth + '\u00d7' + window.innerHeight;
   }
 
   /* 6. IMAGE PROCESSING */
@@ -453,9 +507,7 @@
           }
           var nr = tmp[0], ng = tmp[1], nb = tmp[2];
           if (tw.contrast !== 1) {
-            nr = (nr - 128) * tw.contrast + 128;
-            ng = (ng - 128) * tw.contrast + 128;
-            nb = (nb - 128) * tw.contrast + 128;
+            nr = (nr - 128) * tw.contrast + 128; ng = (ng - 128) * tw.contrast + 128; nb = (nb - 128) * tw.contrast + 128;
           }
           if (tw.matte > 0) {
             var ms = 1 - (tw.matte / 120);
@@ -463,9 +515,7 @@
           }
           if (tw.saturation !== 1) {
             var lu = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-            nr = lu + (nr - lu) * tw.saturation;
-            ng = lu + (ng - lu) * tw.saturation;
-            nb = lu + (nb - lu) * tw.saturation;
+            nr = lu + (nr - lu) * tw.saturation; ng = lu + (ng - lu) * tw.saturation; nb = lu + (nb - lu) * tw.saturation;
           }
           d[idx] = Math.round(clamp(nr, 0, 255));
           d[idx + 1] = Math.round(clamp(ng, 0, 255));
@@ -479,12 +529,10 @@
       el.progFill.style.width = pct + '%';
       el.progRole.setAttribute('aria-valuenow', String(pct));
       el.progText.textContent = 'Processing ' + pct + '%...';
-      if (y < h) {
-        state.chunkTimer = window.setTimeout(step, 0);
-      } else {
+      if (y < h) { state.chunkTimer = window.setTimeout(step, 0); }
+      else {
         dCtx.putImageData(dd, 0, 0);
-        el.progWrap.hidden = true;
-        state.chunkTimer = null;
+        el.progWrap.hidden = true; state.chunkTimer = null;
         if (done) { done(new Date().getTime() - t0); }
       }
     }
@@ -536,10 +584,7 @@
     el.cBefore.getContext('2d').drawImage(state.srcImg, 0, 0, dm.w, dm.h);
 
     function finish(ms, label) {
-      state.hasRes = true;
-      el.empty.hidden = true;
-      el.outBar.hidden = false;
-      updateView();
+      state.hasRes = true; el.empty.hidden = true; el.outBar.hidden = false; updateView();
       var note = dm.w < state.origW ? ' (from ' + state.origW + '\u00d7' + state.origH + ')' : '';
       el.procMeta.textContent = dm.w + '\u00d7' + dm.h + note + ' | ' + label + ' | ' + ms + ' ms';
     }
@@ -547,23 +592,19 @@
     if (eng === 'webgl') {
       var t0 = new Date().getTime();
       try {
-        state.glMain.draw(el.cBefore, dm.w, dm.h, mode, tw);
+        state.glMain.draw(el.cBefore, dm.w, dm.h, mode, tw, false);
         el.cAfter.width = dm.w; el.cAfter.height = dm.h;
         el.cAfter.getContext('2d').drawImage(state.glMain.canvas, 0, 0);
         finish(new Date().getTime() - t0, state.glMain.isGL2 ? 'WebGL 2' : 'WebGL 1');
         return;
       } catch (e) {}
     }
-    runCPUChunked(el.cBefore, el.cAfter, mode, tw, function (ms) {
-      finish(ms, 'Canvas 2D');
-    });
+    runCPUChunked(el.cBefore, el.cAfter, mode, tw, function (ms) { finish(ms, 'Canvas 2D'); });
   }
 
   function setSource(img, w, h) {
-    msg('');
-    state.srcImg = img; state.origW = w; state.origH = h;
-    el.btnApply.disabled = false;
-    el.dlFallback.hidden = true;
+    msg(''); state.srcImg = img; state.origW = w; state.origH = h;
+    el.btnApply.disabled = false; el.dlFallback.hidden = true;
     applyFilter();
   }
 
@@ -601,7 +642,7 @@
     img.src = c.toDataURL('image/png');
   }
 
-  /* 7. CAMERA MODULE (Manual Start, Custom Resolution, Zero-Copy GL Preview) */
+  /* 7. CAMERA MODULE (Dynamic presets, front mirror, rotation override, manual start) */
   function stopCamera() {
     if (state.camTimer) { window.clearTimeout(state.camTimer); state.camTimer = null; }
     if (state.stream) {
@@ -621,6 +662,7 @@
 
   function startPreviewLoop() {
     if (state.camTimer) { window.clearTimeout(state.camTimer); state.camTimer = null; }
+    applyPreviewTransforms();
     var pMode = el.camPreviewMode.value;
     if (pMode === 'off' || !state.stream) {
       el.camGLCanvas.style.display = 'none';
@@ -630,17 +672,16 @@
     var fps = parseInt(pMode, 10) || 10;
     var delay = Math.round(1000 / fps);
 
-    if (!state.glCam && CAPS.webgl) {
-      state.glCam = createGLRenderer(el.camGLCanvas, CAPS.webgl2 && CAPS.typedArray);
+    if (!state.glCam) {
+      state.glCam = createGLRenderer(el.camGLCanvas);
       if (state.glCam) { state.glCam.uploadLUT(state.lut); }
     }
     if (!state.glCam) {
       el.camGLCanvas.style.display = 'none';
       el.video.style.display = 'block';
-      msg('Live WebGL preview unavailable; showing raw video (filter applies on Capture).', 'info');
+      msg('Live WebGL preview unavailable; showing raw video.', 'info');
       return;
     }
-
     el.video.style.display = 'none';
     el.camGLCanvas.style.display = 'block';
 
@@ -649,8 +690,7 @@
       var vw = el.video.videoWidth, vh = el.video.videoHeight;
       if (vw > 0 && vh > 0) {
         var pv = scaledDims(vw, vh, 640);
-        /* Zero-copy: draws straight to visible WebGL canvas, no CPU readback */
-        state.glCam.draw(el.video, pv.w, pv.h, el.mode.value, getTweaks());
+        state.glCam.draw(el.video, pv.w, pv.h, el.mode.value, getTweaks(), shouldMirror());
       }
       state.camTimer = window.setTimeout(tick, delay);
     }
@@ -679,8 +719,19 @@
     el.btnStopCam.disabled = false;
     el.btnCapCam.disabled = false;
     el.video.onloadedmetadata = function () {
-      el.camMeta.textContent = 'Live: ' + el.video.videoWidth + '\u00d7' + el.video.videoHeight +
-        (el.camPreviewMode.value === 'off' ? ' (raw preview, 0 lag)' : ' (live GL preview)');
+      var capInfo = '';
+      try {
+        var tr = stream.getVideoTracks()[0];
+        if (tr && tr.getCapabilities) {
+          var caps = tr.getCapabilities();
+          if (caps && caps.width && caps.height) {
+            capInfo = ' | Sensor max: ' + caps.width.max + '\u00d7' + caps.height.max;
+          }
+        }
+      } catch (e) {}
+      el.camMeta.textContent = (isFrontCam() ? 'Front' : 'Rear') + ' live: ' +
+        el.video.videoWidth + '\u00d7' + el.video.videoHeight + capInfo;
+      applyPreviewTransforms();
     };
     startPreviewLoop();
   }
@@ -694,11 +745,9 @@
   }
 
   function startCamera() {
-    stopCamera();
-    msg('');
+    stopCamera(); msg('');
     var sz = getSelectedCamSize();
-    var facing = el.camFacing.value;
-    var c1 = { video: { facingMode: facing, width: { ideal: sz.w }, height: { ideal: sz.h } }, audio: false };
+    var c1 = { video: { facingMode: el.camFacing.value, width: { ideal: sz.w }, height: { ideal: sz.h } }, audio: false };
     if (CAPS.mediaDevices) {
       el.camMeta.textContent = 'Opening ' + sz.w + '\u00d7' + sz.h + '...';
       nav.mediaDevices.getUserMedia(c1).then(onCamOk, onCamErr);
@@ -710,21 +759,33 @@
     }
   }
 
-  function snapVideoFrame() {
+  /* Draw oriented + optionally mirrored capture to canvas */
+  function captureVideoFrame() {
     var vw = el.video.videoWidth, vh = el.video.videoHeight;
     if (!vw || !vh) { return; }
+    var deg = getRotationDeg();
+    var mir = shouldMirror();
+    var swap = (deg === 90 || deg === 270);
+    var outW = swap ? vh : vw;
+    var outH = swap ? vw : vh;
+
     var c = document.createElement('canvas');
-    c.width = vw; c.height = vh;
-    c.getContext('2d').drawImage(el.video, 0, 0, vw, vh);
+    c.width = outW; c.height = outH;
+    var ctx = c.getContext('2d');
+    ctx.translate(outW / 2, outH / 2);
+    if (deg !== 0) { ctx.rotate((deg * Math.PI) / 180); }
+    if (mir) { ctx.scale(-1, 1); }
+    ctx.drawImage(el.video, -vw / 2, -vh / 2, vw, vh);
+
     var img = new Image();
-    img.onload = function () { clearCanvas(c); setSource(img, vw, vh); };
+    img.onload = function () { clearCanvas(c); setSource(img, outW, outH); };
     img.src = c.toDataURL('image/png');
   }
 
   function captureCamera() {
     if (!state.stream) { return; }
     var tracks = state.stream.getVideoTracks ? state.stream.getVideoTracks() : [];
-    if (el.chkIC.checked && CAPS.imageCapture && tracks.length > 0) {
+    if (el.chkIC.checked && CAPS.imageCapture && tracks.length > 0 && !shouldMirror() && getRotationDeg() === 0) {
       try {
         var ic = new window.ImageCapture(tracks[0]);
         if (typeof ic.takePhoto === 'function') {
@@ -732,12 +793,12 @@
           ic.takePhoto().then(function (blob) {
             handleFile(blob);
             el.camMeta.textContent = 'Still captured via ImageCapture.';
-          }, snapVideoFrame);
+          }, captureVideoFrame);
           return;
         }
       } catch (e) {}
     }
-    snapVideoFrame();
+    captureVideoFrame();
   }
 
   /* 8. DOWNLOAD */
@@ -764,7 +825,7 @@
     tmpIn.getContext('2d').drawImage(state.srcImg, 0, 0, w, h);
     if (pickEngine() === 'webgl' && state.glMain) {
       try {
-        state.glMain.draw(tmpIn, w, h, el.mode.value, getTweaks());
+        state.glMain.draw(tmpIn, w, h, el.mode.value, getTweaks(), false);
         tmpOut.width = w; tmpOut.height = h;
         tmpOut.getContext('2d').drawImage(state.glMain.canvas, 0, 0);
         saveCanvas(tmpOut, 'image/jpeg', 'jpg', 'warm-matte-film-full');
@@ -786,8 +847,6 @@
     el.tabCam.setAttribute('aria-selected', isCam ? 'true' : 'false');
     el.panePhoto.hidden = isCam;
     el.paneCam.hidden = !isCam;
-    /* Switching to Photo stops camera to immediately free RAM.
-       Switching to Camera NEVER auto-starts it. */
     if (!isCam) { stopCamera(); }
   }
 
@@ -796,8 +855,17 @@
   on(el.fileIn, 'change', function () { if (el.fileIn.files && el.fileIn.files[0]) { handleFile(el.fileIn.files[0]); } });
   on(el.capIn, 'change', function () { if (el.capIn.files && el.capIn.files[0]) { handleFile(el.capIn.files[0]); } });
   on(el.btnSample, 'click', loadTestChart);
+
+  on(el.camFacing, 'change', function () {
+    /* Stop camera safely on lens switch and dynamically update resolution list */
+    stopCamera();
+    populatePresets();
+    applyPreviewTransforms();
+  });
   on(el.camPreset, 'change', function () { el.customRow.hidden = (el.camPreset.value !== 'custom'); });
   on(el.camPreviewMode, 'change', function () { if (state.stream) { startPreviewLoop(); } });
+  on(el.camRotate, 'change', applyPreviewTransforms);
+  on(el.chkMirror, 'change', applyPreviewTransforms);
   on(el.btnStartCam, 'click', startCamera);
   on(el.btnStopCam, 'click', stopCamera);
   on(el.btnCapCam, 'click', captureCamera);
@@ -808,8 +876,7 @@
     rd.onload = function (ev) {
       var p = parseCube(ev.target.result, f.name);
       if (p.error) { msg(p.error, 'error'); return; }
-      state.lut = p;
-      el.lutLabel.textContent = p.label;
+      state.lut = p; el.lutLabel.textContent = p.label;
       if (state.glMain) { state.glMain.uploadLUT(p); }
       if (state.glCam) { state.glCam.uploadLUT(p); }
       if (state.srcImg) { applyFilter(); }
@@ -834,8 +901,18 @@
   on(el.btnJpg, 'click', function () { if (state.hasRes) { saveCanvas(el.cAfter, 'image/jpeg', 'jpg', 'warm-matte-film'); } });
   on(el.btnPng, 'click', function () { if (state.hasRes) { saveCanvas(el.cAfter, 'image/png', 'png', 'warm-matte-film'); } });
   on(el.btnFull, 'click', saveFullRes);
-  on(window, 'resize', function () { if (state.hasRes && state.view === 'split') { applySplit(parseInt(el.splitRange.value, 10)); } });
 
+  function handleResizeOrRotate() {
+    if (state.hasRes && state.view === 'split') { applySplit(parseInt(el.splitRange.value, 10)); }
+    if (state.stream) { applyPreviewTransforms(); }
+  }
+  on(window, 'resize', handleResizeOrRotate);
+  on(window, 'orientationchange', handleResizeOrRotate);
+  if (window.screen && window.screen.orientation && window.screen.orientation.addEventListener) {
+    window.screen.orientation.addEventListener('change', handleResizeOrRotate);
+  }
+
+  populatePresets();
   updateSliders();
   initBackends();
 })(window, document);
