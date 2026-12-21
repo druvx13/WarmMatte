@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Lightweight, offline, browser-only camera and photo color-grading tool implementing the Warm Matte Film filter in pure HTML, CSS, and ES5 JavaScript.">
+  <meta name="theme-color" content="#1e1c1a">
+  <title>Warm Matte Film — Offline Filter Tool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header" role="banner">
+    <div class="container header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+            <rect x="3" y="5" width="18" height="14" rx="2" ry="2"></rect>
+            <circle cx="12" cy="12" r="3.5"></circle>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="site-title">Warm Matte Film</h1>
+          <p class="site-subtitle">Client-side color-grading camera &amp; editor</p>
+        </div>
+      </div>
+      <div class="engine-badge" id="engine-badge" aria-live="polite">Initializing...</div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container main-content" role="main">
+    <noscript>
+      <div class="notice notice-warn" role="alert">
+        <strong>JavaScript is disabled.</strong> This browser cannot apply the live color-grading filter without JavaScript. You can still take a photo or choose an image below using your device's built-in controls.
+        <p><label for="noscript-file">Select or capture a photo:</label> <input id="noscript-file" type="file" accept="image/*" capture="environment"></p>
+      </div>
+    </noscript>
+
+    <div id="status-banner" class="notice notice-info" role="status" aria-live="polite" hidden></div>
+
+    <!-- Source Selector Tabs -->
+    <section class="panel source-panel" aria-label="Image source">
+      <div class="tab-bar" role="tablist" aria-label="Input mode">
+        <button type="button" id="tab-upload" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-upload">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          Upload Photo
+        </button>
+        <button type="button" id="tab-camera" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-camera">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+            <circle cx="12" cy="13" r="4"></circle>
+          </svg>
+          Live Camera
+        </button>
+      </div>
+
+      <!-- Upload Panel -->
+      <div id="panel-upload" class="tab-panel" role="tabpanel" aria-labelledby="tab-upload">
+        <div class="action-row">
+          <label for="file-input" class="btn btn-primary file-label">
+            Choose Image
+          </label>
+          <input id="file-input" class="visually-hidden" type="file" accept="image/*">
+
+          <label for="capture-input" class="btn btn-secondary file-label">
+            Take Photo
+          </label>
+          <input id="capture-input" class="visually-hidden" type="file" accept="image/*" capture="environment">
+
+          <button type="button" id="btn-sample" class="btn btn-ghost">Load Test Chart</button>
+        </div>
+        <p class="helper-text">Supports JPEG, PNG, and WebP. Large photos are safely downscaled on older devices to prevent crashes. Processing happens 100% on your device.</p>
+      </div>
+
+      <!-- Live Camera Panel -->
+      <div id="panel-camera" class="tab-panel" role="tabpanel" aria-labelledby="tab-camera" hidden>
+        <div class="camera-stage">
+          <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+          <canvas id="camera-preview-canvas" class="camera-preview-canvas" aria-label="Live filtered camera preview"></canvas>
+          <div id="camera-placeholder" class="camera-placeholder">
+            <p>Tap <strong>Start Camera</strong> to preview the filter live, or use <strong>Take Photo</strong> if your browser blocks live camera access.</p>
+          </div>
+        </div>
+        <div class="action-row">
+          <button type="button" id="btn-start-cam" class="btn btn-primary">Start Camera</button>
+          <button type="button" id="btn-stop-cam" class="btn btn-secondary" disabled>Stop Camera</button>
+          <button type="button" id="btn-capture-cam" class="btn btn-accent" disabled>Capture Frame</button>
+          <button type="button" id="btn-switch-cam" class="btn btn-ghost" hidden>Flip Camera</button>
+        </div>
+        <div class="camera-options">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chk-live-filter" checked>
+            Apply filter to live preview
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Filter Controls -->
+    <section class="panel controls-panel" aria-label="Filter settings">
+      <div class="panel-header">
+        <h2 class="section-title">Filter Mode &amp; Adjustments</h2>
+        <button type="button" id="btn-reset-tweaks" class="btn btn-small btn-ghost">Reset</button>
+      </div>
+
+      <div class="controls-grid">
+        <div class="control-group">
+          <label for="select-mode" class="control-label">Color Pipeline</label>
+          <select id="select-mode" class="control-select">
+            <option value="lut">3D LUT (33&sup3; trilinear — highest fidelity)</option>
+            <option value="parametric">Parametric (1D curves + 3&times;3 matrix — fast)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="select-engine" class="control-label">Compute Backend</label>
+          <select id="select-engine" class="control-select">
+            <option value="auto">Auto (WebGL &rarr; Canvas 2D &rarr; Safe Fallback)</option>
+            <option value="webgl">Prefer WebGL (GPU)</option>
+            <option value="canvas2d">Canvas 2D (CPU)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="select-max-dim" class="control-label">Max Processing Size</label>
+          <select id="select-max-dim" class="control-select">
+            <option value="1280">1280 px (Old / Low-RAM devices)</option>
+            <option value="1600" selected>1600 px (Balanced — default)</option>
+            <option value="2048">2048 px (High detail)</option>
+            <option value="0">Original size (Desktop / Modern phones)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="cube-input" class="control-label">Optional External .cube LUT</label>
+          <div class="cube-row">
+            <label for="cube-input" class="btn btn-small btn-secondary file-label">Load .cube</label>
+            <input id="cube-input" class="visually-hidden" type="file" accept=".cube,text/plain">
+            <span id="lut-source-label" class="lut-label">Built-in (spec-synthesized 33&sup3;)</span>
+          </div>
+        </div>
+      </div>
+
+      <details class="tweaks-details">
+        <summary class="tweaks-summary">Optional Parametric Tweaks (Pre/Post Adjustments)</summary>
+        <div class="sliders-grid">
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="tweak-warmth">Warm / Cool</label>
+              <output id="val-warmth" for="tweak-warmth">0</output>
+            </div>
+            <input id="tweak-warmth" type="range" min="-30" max="30" step="1" value="0">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="tweak-contrast">Contrast</label>
+              <output id="val-contrast" for="tweak-contrast">1.00</output>
+            </div>
+            <input id="tweak-contrast" type="range" min="0.7" max="1.4" step="0.05" value="1">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="tweak-matte">Extra Matte Lift</label>
+              <output id="val-matte" for="tweak-matte">0</output>
+            </div>
+            <input id="tweak-matte" type="range" min="0" max="30" step="1" value="0">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="tweak-saturation">Saturation</label>
+              <output id="val-saturation" for="tweak-saturation">1.00</output>
+            </div>
+            <input id="tweak-saturation" type="range" min="0" max="1.6" step="0.05" value="1">
+          </div>
+        </div>
+      </details>
+
+      <div class="action-row apply-row">
+        <button type="button" id="btn-apply" class="btn btn-primary" disabled>Apply Filter</button>
+        <span id="proc-meta" class="meta-text" aria-live="polite">No image loaded yet.</span>
+      </div>
+    </section>
+
+    <!-- Preview & Before/After Comparison -->
+    <section id="workspace-section" class="panel workspace-panel" aria-label="Before and after comparison">
+      <div class="panel-header">
+        <h2 class="section-title">Preview &amp; Comparison</h2>
+        <div class="view-toggle" role="group" aria-label="Comparison view mode">
+          <button type="button" id="view-split" class="btn btn-small btn-secondary is-active" aria-pressed="true">Split</button>
+          <button type="button" id="view-side" class="btn btn-small btn-ghost" aria-pressed="false">Side by Side</button>
+          <button type="button" id="view-after" class="btn btn-small btn-ghost" aria-pressed="false">After Only</button>
+        </div>
+      </div>
+
+      <div id="empty-state" class="empty-state">
+        <p>Upload a photo, take a picture with your camera, or tap <strong>Load Test Chart</strong> to see the filter in action.</p>
+      </div>
+
+      <!-- Split View -->
+      <div id="compare-split" class="compare-split" hidden>
+        <div class="split-frame" id="split-frame">
+          <canvas id="canvas-after" class="compare-canvas compare-after" aria-label="Filtered image"></canvas>
+          <div id="split-before-wrap" class="split-before-wrap">
+            <canvas id="canvas-before" class="compare-canvas compare-before" aria-label="Original unfiltered image"></canvas>
+          </div>
+          <div id="split-divider" class="split-divider" aria-hidden="true">
+            <span class="split-handle">&#8596;</span>
+          </div>
+          <span class="label-pill label-before" aria-hidden="true">Before</span>
+          <span class="label-pill label-after" aria-hidden="true">After</span>
+        </div>
+        <div class="split-slider-wrap">
+          <label for="split-range" class="control-label">Before / After split position</label>
+          <input id="split-range" type="range" min="0" max="100" value="50" step="1">
+        </div>
+      </div>
+
+      <!-- Side by Side View -->
+      <div id="compare-side" class="compare-side" hidden>
+        <figure class="side-figure">
+          <figcaption>Before (Original)</figcaption>
+          <canvas id="canvas-side-before" class="side-canvas" aria-label="Original image side by side"></canvas>
+        </figure>
+        <figure class="side-figure">
+          <figcaption>After (Filtered)</figcaption>
+          <canvas id="canvas-side-after" class="side-canvas" aria-label="Filtered image side by side"></canvas>
+        </figure>
+      </div>
+
+      <!-- Output / Download Controls -->
+      <div class="output-bar" id="output-bar" hidden>
+        <div class="action-row">
+          <button type="button" id="btn-download-jpg" class="btn btn-primary">Download JPEG</button>
+          <button type="button" id="btn-download-png" class="btn btn-secondary">Download PNG</button>
+          <button type="button" id="btn-download-full" class="btn btn-ghost">Export Full Resolution</button>
+        </div>
+        <div id="download-fallback" class="notice notice-info" hidden>
+          <p><strong>Manual save:</strong> If your browser did not start a download, right-click or long-press the image below and choose <em>Save image</em>.</p>
+          <img id="download-fallback-img" class="fallback-img" alt="Processed image ready to save">
+        </div>
+      </div>
+
+      <!-- Progress bar for chunked CPU processing -->
+      <div id="progress-wrap" class="progress-wrap" hidden>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-role">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <span id="progress-text" class="meta-text">Processing 0%...</span>
+      </div>
+    </section>
+
+    <!-- Diagnostics / Filter Summary -->
+    <section class="panel info-panel" aria-label="Filter characteristics">
+      <h2 class="section-title">Filter Summary &amp; Device Diagnostics</h2>
+      <div class="diag-grid">
+        <div class="diag-card">
+          <h3>Tone Curve Profile</h3>
+          <p>Warm matte film: lifted blacks (R +14, G +12, B +33), lowered ceilings (R ~235, G ~210, B ~196), blue clamped to [30, 200], S-curve knee ~180&ndash;200.</p>
+        </div>
+        <div class="diag-card">
+          <h3>Purity &amp; Sharpness</h3>
+          <p>100% per-pixel transform in sRGB. Zero spatial effects (no vignette, grain, or bloom). Export blur from social apps is intentionally not replicated.</p>
+        </div>
+        <div class="diag-card">
+          <h3>Detected Capabilities</h3>
+          <p id="diag-caps">Checking browser features...</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" role="contentinfo">
+    <div class="container">
+      <p>Zero dependencies. Works offline. Pure HTML, CSS, and ES5 JavaScript. All image processing stays locally in your browser.</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
