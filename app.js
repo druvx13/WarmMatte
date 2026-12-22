@@ -357,6 +357,7 @@
     btnJpg: $('btn-dl-jpg'), btnPng: $('btn-dl-png'), btnFull: $('btn-dl-full'),
     dlFallback: $('download-fallback'), dlImg: $('download-fallback-img'),
     mode: $('select-mode'), engine: $('select-engine'), maxDim: $('select-max-dim'),
+    aspect: $('select-aspect'), customAspectRow: $('custom-aspect-row'), aspectW: $('aspect-w'), aspectH: $('aspect-h'),
     cubeIn: $('cube-input'), lutLabel: $('lut-source-label'),
     twW: $('tweak-warmth'), twC: $('tweak-contrast'), twM: $('tweak-matte'), twS: $('tweak-saturation'),
     vW: $('val-warmth'), vC: $('val-contrast'), vM: $('val-matte'), vS: $('val-saturation'),
@@ -464,6 +465,36 @@
   }
 
   /* 6. IMAGE PROCESSING */
+  function computeCropRect(srcW, srcH) {
+    var val = el.aspect ? el.aspect.value : 'orig';
+    if (!val || val === 'orig') {
+      return { sx: 0, sy: 0, sw: srcW, sh: srcH };
+    }
+    var aw = 0, ah = 0;
+    if (val === 'custom') {
+      aw = parseFloat(el.aspectW.value) || 0;
+      ah = parseFloat(el.aspectH.value) || 0;
+    } else {
+      var parts = val.split(':');
+      aw = parseFloat(parts[0]) || 0;
+      ah = parseFloat(parts[1]) || 0;
+    }
+    if (aw <= 0 || ah <= 0) {
+      return { sx: 0, sy: 0, sw: srcW, sh: srcH };
+    }
+    var targetRatio = aw / ah;
+    var srcRatio = srcW / srcH;
+    var sw = srcW, sh = srcH, sx = 0, sy = 0;
+    if (srcRatio > targetRatio) {
+      sw = Math.max(1, Math.round(srcH * targetRatio));
+      sx = Math.round((srcW - sw) / 2);
+    } else if (srcRatio < targetRatio) {
+      sh = Math.max(1, Math.round(srcW / targetRatio));
+      sy = Math.round((srcH - sh) / 2);
+    }
+    return { sx: sx, sy: sy, sw: sw, sh: sh };
+  }
+
   function scaledDims(w, h, max) {
     if (!max || max <= 0) { return { w: w, h: h }; }
     var big = w > h ? w : h;
@@ -578,10 +609,11 @@
     if (!state.srcImg) { return; }
     var eng = pickEngine();
     if (eng === 'none') { msg('No Canvas/WebGL available.', 'error'); return; }
-    var dm = scaledDims(state.origW, state.origH, parseInt(el.maxDim.value, 10));
+    var crop = computeCropRect(state.origW, state.origH);
+    var dm = scaledDims(crop.sw, crop.sh, parseInt(el.maxDim.value, 10));
     var mode = el.mode.value, tw = getTweaks();
     el.cBefore.width = dm.w; el.cBefore.height = dm.h;
-    el.cBefore.getContext('2d').drawImage(state.srcImg, 0, 0, dm.w, dm.h);
+    el.cBefore.getContext('2d').drawImage(state.srcImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, dm.w, dm.h);
 
     function finish(ms, label) {
       state.hasRes = true; el.empty.hidden = true; el.outBar.hidden = false; updateView();
@@ -820,9 +852,10 @@
 
   function saveFullRes() {
     if (!state.srcImg) { return; }
-    var w = state.origW, h = state.origH, tmpIn = document.createElement('canvas'), tmpOut = document.createElement('canvas');
+    var crop = computeCropRect(state.origW, state.origH);
+    var w = crop.sw, h = crop.sh, tmpIn = document.createElement('canvas'), tmpOut = document.createElement('canvas');
     tmpIn.width = w; tmpIn.height = h;
-    tmpIn.getContext('2d').drawImage(state.srcImg, 0, 0, w, h);
+    tmpIn.getContext('2d').drawImage(state.srcImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h);
     if (pickEngine() === 'webgl' && state.glMain) {
       try {
         state.glMain.draw(tmpIn, w, h, el.mode.value, getTweaks(), false);
@@ -888,6 +921,12 @@
   on(el.mode, 'change', function () { if (state.srcImg) { applyFilter(); } });
   on(el.engine, 'change', function () { if (state.srcImg) { applyFilter(); } });
   on(el.maxDim, 'change', function () { if (state.srcImg) { applyFilter(); } });
+  on(el.aspect, 'change', function () {
+    el.customAspectRow.hidden = (el.aspect.value !== 'custom');
+    if (state.srcImg) { applyFilter(); }
+  });
+  on(el.aspectW, 'change', function () { if (state.srcImg && el.aspect.value === 'custom') { applyFilter(); } });
+  on(el.aspectH, 'change', function () { if (state.srcImg && el.aspect.value === 'custom') { applyFilter(); } });
   on(el.twW, 'input', updateSliders); on(el.twC, 'input', updateSliders);
   on(el.twM, 'input', updateSliders); on(el.twS, 'input', updateSliders);
   on(el.btnReset, 'click', function () {

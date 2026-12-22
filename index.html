@@ -604,10 +604,35 @@ input[type="range"] { width: 100%; min-height: 36px; }
             </select>
           </div>
           <div class="field">
-            <label for="cube-input">Custom .cube LUT</label>
-            <label for="cube-input" class="btn btn-surface btn-block">Load .cube</label>
+            <label for="select-aspect">Aspect Ratio (Center Crop)</label>
+            <select id="select-aspect" class="input">
+              <option value="orig" selected>Original (No crop)</option>
+              <option value="1:1">1:1 (Square)</option>
+              <option value="4:3">4:3 (Classic photo)</option>
+              <option value="3:4">3:4 (Portrait photo)</option>
+              <option value="4:5">4:5 (Social portrait)</option>
+              <option value="16:9">16:9 (Widescreen)</option>
+              <option value="9:16">9:16 (Vertical / Story)</option>
+              <option value="3:2">3:2 (35mm DSLR)</option>
+              <option value="2:3">2:3 (DSLR portrait)</option>
+              <option value="20.1:9">20.1:9 (Ultrawide phone)</option>
+              <option value="21:9">21:9 (Cinema)</option>
+              <option value="custom">Custom W : H...</option>
+            </select>
+          </div>
+          <div id="custom-aspect-row" class="field" hidden>
+            <label>Custom Ratio (W : H)</label>
+            <div style="display:table;width:100%;">
+              <div style="display:table-cell;width:46%;"><input id="aspect-w" class="input" type="number" min="0.1" max="100" step="0.1" value="4" aria-label="Aspect ratio width"></div>
+              <div style="display:table-cell;width:8%;text-align:center;vertical-align:middle;">:</div>
+              <div style="display:table-cell;width:46%;"><input id="aspect-h" class="input" type="number" min="0.1" max="100" step="0.1" value="5" aria-label="Aspect ratio height"></div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cube-input">Optional .cube LUT (built-in ready)</label>
+            <label for="cube-input" class="btn btn-surface btn-block">Replace .cube</label>
             <input id="cube-input" class="sr-only" type="file" accept=".cube,text/plain">
-            <span id="lut-source-label" class="hint">Built-in 33&sup3;</span>
+            <span id="lut-source-label" class="hint">Built-in 33&sup3; (compiled from spec)</span>
           </div>
         </div>
 
@@ -645,6 +670,6 @@ input[type="range"] { width: 100%; min-height: 36px; }
     </details>
   </main>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
