@@ -1,59 +1,78 @@
-# Warm Matte Film — v3 (full from-scratch rewrite)
+# Warm Matte Film — v4
 
-**What is this?** One `index.html` file (177 KB) that applies the compiled
-`warm-matte-film` 33³ 3D LUT to any photo — compare before/after and download
-the graded PNG. Everything is embedded in that single file: the LUT, the UI,
-the engine. No dependencies, no server, no internet.
+**What is this?** One `index.html` file (200 KB) with the full tool: live
+webcam with a graded real-time preview, filter settings (exposure, contrast,
+saturation, warmth, grain + presets), custom `.cube` LUT loading, split
+before/after compare, and PNG export. Everything is embedded in that single
+file: the LUT, the UI, the engine. No dependencies, no server, no internet.
 
-**How to use:** unzip anywhere and open `index.html` in any modern browser
-(double-click works — it runs from `file://` exactly as from a web server).
-Then: browse/drag/paste an image (or press **Sample** for a built-in test
-chart), watch the grade, drag the divider to compare, adjust **intensity**,
-pick an export size, **Download PNG**.
+**How to use:** unzip anywhere and open `index.html` in any modern browser.
+Double-clicking works (`file://`) — but for the **Live camera** tab you need
+`https://` or `localhost` (browsers block camera access on plain `file://`
+pages; that's a platform rule, not an app bug). On a phone served over
+https, the camera tab gives a real live graded viewfinder.
 
-## What v3 changed (why the rewrite)
+## The tool
 
-The v1/v2 app ran a WebGL + CPU dual engine, live camera pipeline, tweak
-sliders and preset system — a large surface where several bugs lived (and the
-interface misbehaved on some machines). v3 was rewritten from zero with a
-different philosophy: **one small code path that provably works**.
+**Photo tab** — open / drag & drop / paste an image (or press **Sample** for
+a built-in test chart), then:
 
-| Old (v1/v2) | New (v3) |
-| --- | --- |
-| Fetched `filter.cube` at runtime (`fetch()` fails from `file://`) | LUT is **embedded** in the HTML as base64 — nothing to fetch |
-| WebGL renderer with CPU fallback, two code paths to break | **One CPU path** — trilinear interpolation, chunked so the page never freezes |
-| Alpha channel of graded output unhandled in one path (transparent-black pixels) | Alpha fixed to 255 on every graded pixel (verified) |
-| ImageBitmap closed after first use — changing export size silently did nothing | Bitmap kept live; re-grade on size change works (verified at 12 MP) |
-| Live camera with resolution/mirror/rotation config grid | Simple **Camera** button using the OS picker (`capture=environment`); mobile native camera app takes over, desktop opens a file dialog |
-| Camera preview loop, tweak sliders, presets, spec JSON uploads | Removed — the LUT *is* the grade; only an **intensity** blend (0–100 %) remains |
+- **Presets** — Warm Matte, Matte+, Soft Portrait, Cinematic, Mono Matte.
+- **Adjust sliders** — Exposure (±, in stops), Contrast, Saturation, Warmth,
+  Grain (deterministic film grain — same pixel, same grain, every run).
+- **Grade intensity** — 0–100 % blend between original and full grade.
+- **Split compare** — draggable divider (mouse or arrow keys).
+- **3D LUT** — load any custom `.cube` file (2³–129³ supported, clamped to
+  valid range) or restore the embedded warm-matte 33³ LUT. Drop a `.cube`
+  file straight onto the page.
+- **Working/export size** — 1024–4096 px; changing it re-grades instantly.
+- **Download PNG.**
+
+**Live camera tab** — Start camera, watch the **graded** preview in real
+time (LUT + adjust settings + intensity, exactly what the photo tab would
+produce), Flip front/rear (front defaults to mirrored, toggle with Mirror
+preview), pick 10/15/24 fps, press the shutter to capture a full-resolution
+still into the Photo tab. The camera auto-pauses when the tab is hidden.
+
+## Engine
+
+One deterministic CPU path (no WebGL): trilinear interpolation over the
+33³ grid → adjust ops → intensity blend. Photo grading is chunked (~14 ms
+slices) with a progress bar, so the UI never freezes; a 12 MP image takes
+about a second. The intensity slider blends two cached buffers and never
+re-runs the LUT; adjust sliders re-grade debounced at 220 ms. The live
+preview caps at 720 px and applies the same exact pixel pipeline per frame.
 
 ## Verified in a real browser (headless Chromium)
 
-Every claim below was executed against the final shipped file, not assumed:
+Every claim was executed against the shipped file:
 
-- Opens from `file://` with **zero console errors**.
-- Sample chart grades in 0.05 s; a 12 MP photo (4000×3000) grades in ~0.8 s
-  with progress bar and no UI freeze.
-- Graded pixels match a Python reference implementation of the same LUT
-  **exactly** (e.g. input 128,178,216 → 75,127,148 both in-browser and in
-  the Python reference).
-- Intensity 50 % blend math verified numerically.
-- Compare divider: drag (mouse) and arrow keys both move the split; toggle
-  on/off works.
-- Upload (button), drag & drop, clipboard paste, and OS camera input all
-  load and grade correctly; a non-image file is rejected with a toast and
-  does not corrupt state.
-- Export size change re-grades the kept bitmap at the new resolution.
-- Download produces a valid PNG blob (content-type and size checked).
-- No horizontal overflow at 375 px viewport (mobile) — fully responsive
-  layout, tested at phone width.
+- `file://` load, zero console errors; identity defaults reproduce the
+  exact v3 graded pixels (75,127,148 for the reference sky pixel).
+- Each adjust slider verified numerically against hand-computed expected
+  values: exposure ×2^(v/100), contrast ×(1+v/200) around 128, saturation
+  toward luma (0.2126 R + 0.7152 G + 0.0722 B), warmth ±20 units, grain
+  deterministic hash — all match (±1 rounding on one channel at most).
+- Presets arm the exact slider sets; Warm Matte restores baseline pixels.
+- Custom 9³ identity `.cube` loads (badge/name update, pixels come back
+  unchanged), restore-embedded returns the warm matte output, a malformed
+  `.cube` is rejected with a toast and state stays intact.
+- Live camera (fake media stream): preview animates with the grade, the
+  full-grade and 50 % intensity frames match hand-computed blends
+  ([231,0,30] full, [243,0,15] half for pure red), Flip switches facing
+  and mirror defaults, shutter captures full resolution into the Photo tab,
+  Stop tears down, and the three error paths (no API / permission denied /
+  no camera) all report cleanly.
+- Drag & drop, clipboard paste, `.cube` dropped onto the page, invalid
+  files rejected, upload, size re-grade at 12 MP, download blob valid,
+  no horizontal overflow at 375 px.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `index.html` | The entire app — UI, embedded 33³ LUT, engine (single file, works offline) |
-| `filter.cube` | The compiled LUT itself (33³, 35 937 entries) — for use in Lightroom/Resolve/Premiere etc. |
+| `filter.cube` | The compiled LUT itself (33³, 35 937 entries) — for Lightroom/Resolve/Premiere etc. |
 | `generate_cube.py` | Deterministic LUT compiler (re-runs reproduce `filter.cube` byte-for-byte) |
 | `validate_cube.py` | LUT validation harness (format/anchors/monotonicity/clamp checks) |
 | `README.md` | This file |
@@ -61,31 +80,17 @@ Every claim below was executed against the final shipped file, not assumed:
 ## The LUT (`filter.cube`)
 
 33³ grid, 35 937 entries, standard Adobe/IRIDAS `.cube` ordering (r fastest,
-then g, then b). Anchors: black maps to a lifted warm blue-shadow (0.055,
-0.116, 0.265); white rolls off to a matte cream (0.24, 0.208, 0.161) instead
-of clipping. Regenerate and validate:
+then g, then b). Black maps to a lifted warm blue-shadow (0.055, 0.116,
+0.265); white rolls off to a matte cream instead of clipping. Regenerate
+and validate:
 
 ```bash
 python3 generate_cube.py     # reproduces filter.cube exactly
 python3 validate_cube.py     # runs all checks
 ```
 
-## The engine (short version)
-
-`gradeRows()` does textbook trilinear interpolation over the 33×33×33 grid —
-8 lattice weights, one fused-multiply-add per channel. Grading runs in
-`setTimeout` chunks under a 14 ms deadline so the page stays interactive.
-The intensity slider only blends the two cached buffers (original + full
-grade) — it is effectively instant and never re-runs the LUT. Changing export
-size re-grades from the kept source bitmap.
-
 ## Compatibility
 
-Any modern browser (Chrome/Edge/Firefox/Safari, desktop or mobile). On
-phones the Camera button opens the native camera app via
-`capture="environment"`. Performance: ~1 s for 12 MP on a desktop; large
-exports (3072/4096 px) are chunked and can be cancelled any time by loading a
-new image.
-
-**Tip:** keep the working size at 2048 px while comparing, then switch to
-4096 px once you like the look — it re-grades in under a second.
+Any modern browser (Chrome/Edge/Firefox/Safari, desktop or mobile). Camera
+needs https or localhost. Keep the working size at 2048 px while comparing,
+then switch to 4096 px before download — it re-grades in under a second.
